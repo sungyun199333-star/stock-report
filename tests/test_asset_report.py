@@ -4,11 +4,13 @@ from decimal import Decimal
 from unittest.mock import patch
 
 from asset_report import (
-    REPORT_SESSIONS,
+    SCHEDULE_SESSIONS,
+    decide,
     get_latest_price,
-    is_us_market_close,
+    is_within_close_window,
     make_report,
     parse_holdings,
+    resolve_session,
 )
 
 
@@ -81,22 +83,59 @@ class HoldingsTests(unittest.TestCase):
         self.assertEqual(price, Decimal("123.45"))
         self.assertEqual(currency, "USD")
 
-    def test_identifies_korea_and_us_market_close_triggers(self):
-        self.assertEqual(REPORT_SESSIONS["30 6 * * 1-5"], "한국장 마감")
-        self.assertEqual(REPORT_SESSIONS["0 20 * * 1-5"], "미국장 마감")
-        self.assertEqual(REPORT_SESSIONS["0 21 * * 1-5"], "미국장 마감")
+    def test_resolves_sessions_from_schedule_and_dispatch(self):
+        self.assertEqual(SCHEDULE_SESSIONS["37 6 * * 1-5"], "korea")
+        self.assertEqual(resolve_session("schedule", "7 20 * * 1-5"), "us")
+        self.assertEqual(resolve_session("schedule", "7 21 * * 1-5"), "us")
+        self.assertIsNone(resolve_session("schedule", "0 0 * * *"))
+        self.assertEqual(resolve_session("workflow_dispatch", "", "korea"), "korea")
+        self.assertEqual(resolve_session("workflow_dispatch", "", ""), "manual")
+        self.assertIsNone(resolve_session("workflow_dispatch", "", "bogus"))
 
-    def test_us_close_schedule_handles_daylight_saving_time(self):
-        summer_close = datetime(2026, 7, 13, 20, 0, tzinfo=timezone.utc)
-        winter_close = datetime(2026, 1, 13, 21, 0, tzinfo=timezone.utc)
-        summer_wrong_cron = datetime(2026, 7, 13, 21, 0, tzinfo=timezone.utc)
-        winter_wrong_cron = datetime(2026, 1, 13, 20, 0, tzinfo=timezone.utc)
+    def test_close_window_handles_daylight_saving_time(self):
+        # 16:07 Eastern in both summer (UTC-4) and winter (UTC-5)
+        self.assertTrue(is_within_close_window(
+            "us", datetime(2026, 7, 13, 20, 7, tzinfo=timezone.utc)))
+        self.assertTrue(is_within_close_window(
+            "us", datetime(2026, 1, 13, 21, 7, tzinfo=timezone.utc)))
+        # 15:07 Eastern in winter: before the close
+        self.assertFalse(is_within_close_window(
+            "us", datetime(2026, 1, 13, 20, 7, tzinfo=timezone.utc)))
 
-        self.assertTrue(is_us_market_close(summer_close))
-        self.assertTrue(is_us_market_close(winter_close))
-        self.assertFalse(is_us_market_close(summer_wrong_cron))
-        self.assertFalse(is_us_market_close(winter_wrong_cron))
+    def test_close_window_rejects_stale_and_weekend_runs(self):
+        # Korea close 15:30 KST = 06:30 UTC
+        self.assertTrue(is_within_close_window(
+            "korea", datetime(2026, 12, 9, 6, 37, tzinfo=timezone.utc)))
+        self.assertFalse(is_within_close_window(
+            "korea", datetime(2026, 12, 9, 21, 31, tzinfo=timezone.utc)))
+        self.assertFalse(is_within_close_window(
+            "korea", datetime(2026, 12, 12, 6, 37, tzinfo=timezone.utc)))
 
+    def test_decide_skips_late_backup_without_api_lookup(self):
+        with patch("asset_report.already_sent_today") as sent:
+            session, _ = decide(
+                "schedule", "37 6 * * 1-5", "",
+                datetime(2026, 12, 9, 21, 31, tzinfo=timezone.utc),
+            )
+        self.assertIsNone(session)
+        sent.assert_not_called()
+
+    def test_decide_deduplicates_dispatch_runs(self):
+        now = datetime(2026, 12, 9, 6, 35, tzinfo=timezone.utc)
+        with patch("asset_report.already_sent_today", return_value=True):
+            self.assertIsNone(decide("workflow_dispatch", "", "korea", now)[0])
+        with patch("asset_report.already_sent_today", return_value=False):
+            self.assertEqual(decide("workflow_dispatch", "", "korea", now)[0], "korea")
+
+    def test_decide_sends_when_duplicate_lookup_fails(self):
+        now = datetime(2026, 12, 9, 6, 35, tzinfo=timezone.utc)
+        with patch("asset_report.already_sent_today", side_effect=RuntimeError("boom")):
+            self.assertEqual(decide("workflow_dispatch", "", "korea", now)[0], "korea")
+
+    def test_manual_dispatch_always_sends(self):
+        with patch("asset_report.already_sent_today") as sent:
+            self.assertEqual(decide("workflow_dispatch", "", "manual")[0], "manual")
+        sent.assert_not_called()
 
 if __name__ == "__main__":
     unittest.main()

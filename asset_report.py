@@ -6,7 +6,7 @@ import os
 import re
 import sys
 import urllib.parse
-from datetime import datetime, timezone
+from datetime import datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
 
@@ -14,12 +14,19 @@ from stock_report import fetch, send_telegram
 
 SEOUL = ZoneInfo("Asia/Seoul")
 TICKER_PATTERN = re.compile(r"^[A-Z0-9.^=-]+$")
-REPORT_SESSIONS = {
-    "30 6 * * 1-5": "한국장 마감",
-    "0 20 * * 1-5": "미국장 마감",
-    "0 21 * * 1-5": "미국장 마감",
-}
 US_EASTERN = ZoneInfo("America/New_York")
+SESSION_LABELS = {"korea": "한국장 마감", "us": "미국장 마감", "manual": "수동 실행"}
+# Backup GitHub schedules (UTC). Off-peak minutes reduce GitHub queueing delay.
+SCHEDULE_SESSIONS = {
+    "37 6 * * 1-5": "korea",
+    "7 20 * * 1-5": "us",
+    "7 21 * * 1-5": "us",
+}
+SESSION_CLOSE = {"korea": (SEOUL, time(15, 30)), "us": (US_EASTERN, time(16, 0))}
+# A backup run that starts later than this after the close is skipped as stale.
+SCHEDULE_GRACE = timedelta(hours=2)
+SEND_STEP_NAME = "Send daily asset report"
+WORKFLOW_FILE = "asset-report.yml"
 
 
 def parse_holdings(raw):
@@ -54,9 +61,99 @@ def parse_holdings(raw):
     return parsed
 
 
-def is_us_market_close(now_utc=None):
+def resolve_session(event_name, schedule="", requested=""):
+    if event_name == "schedule":
+        return SCHEDULE_SESSIONS.get(schedule)
+    requested = (requested or "manual").strip().lower()
+    return requested if requested in SESSION_LABELS else None
+
+
+def session_close_utc(session, now_utc):
+    zone, close_time = SESSION_CLOSE[session]
+    local_date = now_utc.astimezone(zone).date()
+    return datetime.combine(local_date, close_time, tzinfo=zone).astimezone(timezone.utc)
+
+
+def is_within_close_window(session, now_utc=None):
     now_utc = now_utc or datetime.now(timezone.utc)
-    return now_utc.astimezone(US_EASTERN).strftime("%H:%M") == "16:00"
+    zone, _close_time = SESSION_CLOSE[session]
+    if now_utc.astimezone(zone).weekday() >= 5:
+        return False
+    elapsed = now_utc - session_close_utc(session, now_utc)
+    return timedelta(0) <= elapsed <= SCHEDULE_GRACE
+
+
+def run_title(session):
+    return f"Asset report {session}"
+
+
+def github_api(path):
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "Authorization": f"Bearer {os.environ['GITHUB_TOKEN']}",
+    }
+    api_url = os.environ.get("GITHUB_API_URL", "https://api.github.com")
+    return json.loads(fetch(f"{api_url}{path}", headers))
+
+
+def already_sent_today(session, now_utc=None):
+    """Return True if another run already delivered this session's report today."""
+    now_utc = now_utc or datetime.now(timezone.utc)
+    zone, _close_time = SESSION_CLOSE[session]
+    local_midnight = datetime.combine(
+        now_utc.astimezone(zone).date(), time(0), tzinfo=zone
+    ).astimezone(timezone.utc)
+    repo = os.environ["GITHUB_REPOSITORY"]
+    current_run = int(os.environ.get("GITHUB_RUN_ID", "0"))
+    query = urllib.parse.urlencode({
+        "created": f">={local_midnight.strftime('%Y-%m-%dT%H:%M:%SZ')}",
+        "per_page": 50,
+    })
+    runs = github_api(
+        f"/repos/{repo}/actions/workflows/{WORKFLOW_FILE}/runs?{query}"
+    )["workflow_runs"]
+    for run in runs:
+        if run["id"] == current_run or run.get("display_title") != run_title(session):
+            continue
+        jobs = github_api(f"/repos/{repo}/actions/runs/{run['id']}/jobs")["jobs"]
+        for job in jobs:
+            for step in job.get("steps", []):
+                if step["name"] == SEND_STEP_NAME and step.get("conclusion") == "success":
+                    return True
+    return False
+
+
+def decide(event_name, schedule, requested, now_utc=None):
+    """Return (session, reason) when the report should be sent, else (None, reason)."""
+    session = resolve_session(event_name, schedule, requested)
+    if session is None:
+        return None, f"알 수 없는 세션입니다: {schedule or requested}"
+    if session == "manual":
+        return session, "수동 실행"
+    if event_name == "schedule" and not is_within_close_window(session, now_utc):
+        return None, "백업 예약 실행이 장 마감 후 허용 시간 밖에서 시작되어 건너뜁니다."
+    try:
+        sent = already_sent_today(session, now_utc)
+    except (RuntimeError, KeyError, ValueError) as exc:
+        # Missing a report is worse than a rare duplicate, so send on lookup failure.
+        print(f"중복 전송 확인 실패, 전송을 계속합니다: {exc}", file=sys.stderr)
+        sent = False
+    if sent:
+        return None, "오늘 이 세션의 리포트가 이미 전송되었습니다."
+    return session, "전송"
+
+
+def write_decision():
+    session, reason = decide(
+        os.environ.get("GITHUB_EVENT_NAME", ""),
+        os.environ.get("TRIGGER_SCHEDULE", ""),
+        os.environ.get("TRIGGER_SESSION", ""),
+    )
+    print(f"{session or '-'}: {reason}")
+    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+        output.write(f"send={'true' if session else 'false'}\n")
+        output.write(f"session={session or ''}\n")
+    return 0
 
 
 def get_latest_price(ticker):
@@ -173,8 +270,8 @@ def main():
         )
         if usd_krw is not None and usd_krw[1] != "KRW":
             raise RuntimeError("USD/KRW 환율 시세의 통화가 올바르지 않습니다.")
-        schedule = os.environ.get("ASSET_REPORT_SESSION", "")
-        session_label = REPORT_SESSIONS.get(schedule, schedule or "수동 실행")
+        session = os.environ.get("ASSET_REPORT_SESSION", "manual")
+        session_label = SESSION_LABELS.get(session, "수동 실행")
         send_telegram(make_report(holdings, quotes, usd_krw, session_label))
     except (RuntimeError, ValueError) as exc:
         print(f"자산 리포트 실패: {exc}", file=sys.stderr)
@@ -184,4 +281,6 @@ def main():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--decide"]:
+        sys.exit(write_decision())
     sys.exit(main())

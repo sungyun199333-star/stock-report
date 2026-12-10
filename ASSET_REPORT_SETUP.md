@@ -49,21 +49,46 @@ The final line repeats the total stock value for quick reference.
 
 ## Market-close schedule
 
-The workflow requests runs at these UTC times on weekdays:
+GitHub's built-in `schedule` trigger is best-effort, and for this repository it
+has started runs 8–15 hours late. Reports are therefore triggered on time by an
+external cron service that calls `workflow_dispatch`, and the GitHub schedules
+remain only as a backup.
 
-- Korea Exchange close: `30 6 * * 1-5` UTC = 15:30 Korea Standard Time.
-- U.S. market close in daylight time: `0 20 * * 1-5` UTC = 16:00 Eastern
-  Daylight Time (05:00 the next day in Korea).
-- U.S. market close in standard time: `0 21 * * 1-5` UTC = 16:00 Eastern
-  Standard Time (06:00 the next day in Korea).
+### Primary trigger: external cron (cron-job.org)
 
-The U.S. workflow checks the current `America/New_York` hour and sends only
-the schedule corresponding to 16:00 local time, so daylight-saving changes do
-not cause a second or wrongly timed U.S. report. Manual runs are not gated.
+1. Create a fine-grained GitHub personal access token limited to this
+   repository with **Actions: Read and write** permission (nothing else).
+2. On [cron-job.org](https://cron-job.org), create two jobs, each with:
+   - URL: `https://api.github.com/repos/<owner>/stock-report/actions/workflows/asset-report.yml/dispatches`
+   - Method: `POST`
+   - Headers: `Authorization: Bearer <token>`,
+     `Accept: application/vnd.github+json`,
+     `Content-Type: application/json`
+3. Job settings:
+   - Korea close: time zone `Asia/Seoul`, Mon–Fri 15:35, body
+     `{"ref":"main","inputs":{"session":"korea"}}`
+   - U.S. close: time zone `America/New_York`, Mon–Fri 16:05, body
+     `{"ref":"main","inputs":{"session":"us"}}`
+     (the time zone setting handles daylight saving time automatically)
 
-GitHub Actions scheduled starts are best-effort and can be delayed; they cannot
-guarantee execution at the exact exchange closing second. The schedules are
-weekdays, not exchange-holiday calendars, so on a market holiday the latest
-available quote may be from the prior trading session. Scheduled workflows run
-from the repository's default branch. To test, use
+A successful call returns HTTP 204 and the run appears in the Actions tab
+within about a minute.
+
+### Backup GitHub schedules
+
+- Korea close: `37 6 * * 1-5` UTC (15:37 KST)
+- U.S. close: `7 20 * * 1-5` and `7 21 * * 1-5` UTC (16:07 EDT / EST)
+
+Before sending, `asset_report.py --decide` checks each run:
+
+- A backup scheduled run is skipped if it starts outside the 2 hours after the
+  session's close (in that market's local time) or on a weekend.
+- Any `korea` / `us` run is skipped if another run already sent that session's
+  report today, so the external cron and backup never double-send. If that
+  lookup fails, the report is sent anyway.
+- Manual runs (`session: manual`) always send.
+
+The schedules are weekdays, not exchange-holiday calendars, so on a market
+holiday the latest available quote may be from the prior trading session.
+Scheduled workflows run from the repository's default branch. To test, use
 **Actions → Daily asset Telegram report → Run workflow**.
