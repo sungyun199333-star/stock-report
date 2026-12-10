@@ -8,7 +8,7 @@ on:
   # Primary trigger: an external cron (e.g. cron-job.org) calls workflow_dispatch
   # with session=korea / session=us right after each market close.
   # The schedules below are only a backup; GitHub often delays them by hours, so
-  # asset_report.py skips backup runs that start too late or after a report was
+  # report_gate.py skips backup runs that start too late or after a report was
   # already sent for that session today.
   schedule:
     - cron: "37 6 * * 1-5"
@@ -46,7 +46,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           TRIGGER_SCHEDULE: ${{ github.event.schedule }}
           TRIGGER_SESSION: ${{ inputs.session }}
-        run: python asset_report.py --decide
+        run: python report_gate.py
       - name: Send daily asset report
         if: steps.decide.outputs.send == 'true'
         env:

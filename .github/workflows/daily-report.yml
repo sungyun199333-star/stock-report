@@ -1,12 +1,28 @@
 name: Korea stocks daily Telegram report
+run-name: ${{ format('Korea stock report {0}', github.event_name == 'schedule' && 'korea' || inputs.session || 'manual') }}
 
 on:
+  # Primary trigger: an external cron (e.g. cron-job.org) calls workflow_dispatch
+  # with session=korea right after market close. The schedule below is only a
+  # backup; GitHub often delays it by hours, so report_gate.py skips backup runs
+  # that start too late or after today's report was already sent.
   schedule:
-    - cron: "0 7 * * 1-5"
+    - cron: "7 7 * * 1-5"
   workflow_dispatch:
+    inputs:
+      session:
+        description: "Report session"
+        type: choice
+        options: [manual, korea]
+        default: manual
 
 permissions:
   contents: read
+  actions: read
+
+concurrency:
+  group: daily-report
+  cancel-in-progress: false
 
 jobs:
   send-report:
@@ -18,7 +34,15 @@ jobs:
           python-version: "3.12"
       - name: Install chart dependency
         run: pip install -r requirements.txt
+      - name: Decide whether to send
+        id: decide
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TRIGGER_SCHEDULE: ${{ github.event.schedule }}
+          TRIGGER_SESSION: ${{ inputs.session }}
+        run: python report_gate.py
       - name: Send daily report
+        if: steps.decide.outputs.send == 'true'
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}

@@ -1585,16 +1585,6 @@ def make_report(chart_dir, market="all"):
     return "\n".join(lines), charts
 
 
-def should_run_us_schedule(schedule, now=None):
-    if not schedule:
-        return True
-    now = now or datetime.now(ZoneInfo("America/New_York"))
-    summer_cron = "30 20 * * 1-5"
-    winter_cron = "30 21 * * 1-5"
-    expected_cron = summer_cron if now.dst() != timedelta(0) else winter_cron
-    return schedule == expected_cron
-
-
 def telegram_html(message):
     link_pattern = re.compile(r"\[\[ARTICLE_LINK:(https?://[^\]\s]+)\]\]")
     parts = []
@@ -1703,18 +1693,8 @@ def main():
     parser = argparse.ArgumentParser(description="Send market-specific daily stock reports.")
     parser.add_argument("--market", choices=("korea", "us", "all"), default="all")
     parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument(
-        "--scheduled",
-        action="store_true",
-        help="Skip the US report when this workflow run is for the inactive DST schedule.",
-    )
     args = parser.parse_args()
     try:
-        if args.scheduled and args.market == "us":
-            schedule = os.environ.get("GITHUB_EVENT_SCHEDULE", "")
-            if not should_run_us_schedule(schedule):
-                print("이 UTC 일정은 현재 미국 서머타임 기간에 해당하지 않아 전송을 건너뜁니다.")
-                return 0
         if args.dry_run:
             chart_dir = os.path.join(os.getcwd(), "stock_chart_preview")
             os.makedirs(chart_dir, exist_ok=True)

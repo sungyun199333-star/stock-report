@@ -19,7 +19,6 @@ from stock_report import (
     get_rsi_divergences,
     make_report,
     RsiDivergenceReport,
-    should_run_us_schedule,
 )
 
 
@@ -366,16 +365,6 @@ class MarketReportTests(unittest.TestCase):
             ["000660.KS", "035420.KS"],
         )
 
-    def test_us_schedule_selects_daylight_or_standard_time_cron(self):
-        eastern = ZoneInfo("America/New_York")
-        daylight = datetime(2026, 7, 1, 16, 30, tzinfo=eastern)
-        standard = datetime(2026, 1, 15, 16, 30, tzinfo=eastern)
-
-        self.assertTrue(should_run_us_schedule("30 20 * * 1-5", daylight))
-        self.assertFalse(should_run_us_schedule("30 21 * * 1-5", daylight))
-        self.assertTrue(should_run_us_schedule("30 21 * * 1-5", standard))
-        self.assertFalse(should_run_us_schedule("30 20 * * 1-5", standard))
-        self.assertTrue(should_run_us_schedule("", standard))
 
 
 if __name__ == "__main__":
