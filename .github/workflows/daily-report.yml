@@ -2,7 +2,7 @@ name: Korea stocks daily Telegram report
 run-name: ${{ format('Korea stock report {0}', github.event_name == 'schedule' && 'korea' || inputs.session || 'manual') }}
 
 on:
-  # Primary trigger: an external cron (e.g. cron-job.org) calls workflow_dispatch
+  # Primary trigger: scripts/mac-dispatch.sh (launchd) calls workflow_dispatch
   # with session=korea right after market close. The schedule below is only a
   # backup; GitHub often delays it by hours, so report_gate.py skips backup runs
   # that start too late or after today's report was already sent.

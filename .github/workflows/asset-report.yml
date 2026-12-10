@@ -5,7 +5,7 @@ run-name: >-
   || format('Asset report {0}', inputs.session || 'manual') }}
 
 on:
-  # Primary trigger: an external cron (e.g. cron-job.org) calls workflow_dispatch
+  # Primary trigger: scripts/mac-dispatch.sh (launchd) calls workflow_dispatch
   # with session=korea / session=us right after each market close.
   # The schedules below are only a backup; GitHub often delays them by hours, so
   # report_gate.py skips backup runs that start too late or after a report was

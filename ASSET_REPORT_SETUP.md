@@ -51,30 +51,40 @@ The final line repeats the total stock value for quick reference.
 
 This applies to all three report workflows (asset, Korea stocks, U.S. stocks).
 GitHub's built-in `schedule` trigger is best-effort, and for this repository it
-has started runs 8–15 hours late. Reports are therefore triggered on time by an
-external cron service that calls `workflow_dispatch`, and the GitHub schedules
-remain only as a backup.
+has started runs 8–15 hours late. Reports are therefore triggered on time by
+calling `workflow_dispatch` from outside GitHub, and the GitHub schedules remain
+only as a backup.
 
-### Primary trigger: external cron (cron-job.org)
+### Primary trigger: launchd on an always-on Mac
+
+`scripts/mac-dispatch.sh` calls `workflow_dispatch` for one workflow/session,
+and `scripts/install-mac-dispatch.sh` registers launchd jobs for it. The Mac
+must stay awake (`pmset -g` shows `sleep 0`), be logged in, and use the
+`Asia/Seoul` time zone.
 
 1. Create a fine-grained GitHub personal access token limited to this
    repository with **Actions: Read and write** permission (nothing else).
-2. On [cron-job.org](https://cron-job.org), create one job per row below, each
-   with method `POST`, URL
-   `https://api.github.com/repos/<owner>/stock-report/actions/workflows/<workflow>/dispatches`,
-   and headers `Authorization: Bearer <token>`,
-   `Accept: application/vnd.github+json`, `Content-Type: application/json`.
+2. Store it in the login Keychain (the command prompts for the token):
+   `security add-generic-password -U -a "$USER" -s stock-report-dispatch -w`
+3. Run `scripts/install-mac-dispatch.sh` (rerun after moving the repo;
+   `--uninstall` removes the jobs).
 
-| Report | `<workflow>` | Time zone | Mon–Fri | Body |
-|---|---|---|---|---|
-| Asset, Korea close | `asset-report.yml` | `Asia/Seoul` | 15:35 | `{"ref":"main","inputs":{"session":"korea"}}` |
-| Asset, U.S. close | `asset-report.yml` | `America/New_York` | 16:05 | `{"ref":"main","inputs":{"session":"us"}}` |
-| Korea stocks | `daily-report.yml` | `Asia/Seoul` | 16:00 | `{"ref":"main","inputs":{"session":"korea"}}` |
-| U.S. stocks | `us-daily-report.yml` | `America/New_York` | 16:30 | `{"ref":"main","inputs":{"session":"us"}}` |
+| Report | Workflow | Mac time (KST) |
+|---|---|---|
+| Asset, Korea close | `asset-report.yml` | Mon–Fri 15:35 |
+| Korea stocks | `daily-report.yml` | Mon–Fri 16:00 |
+| Asset, U.S. close | `asset-report.yml` | Tue–Sat 05:05 and 06:05 |
+| U.S. stocks | `us-daily-report.yml` | Tue–Sat 05:30 and 06:30 |
 
-Using the market's own time zone handles daylight saving time automatically.
-A successful call returns HTTP 204 and the run appears in the Actions tab
-within about a minute.
+U.S. jobs fire at both possible Korea times; the script dispatches only when it
+is within an hour after the close in New York time, so exactly one goes through
+whether or not daylight saving time is in effect. Results are logged to
+`~/Library/Logs/stock-report-dispatch.log`.
+
+An external cron service (e.g. cron-job.org) sending the same `POST` to
+`https://api.github.com/repos/<owner>/stock-report/actions/workflows/<workflow>/dispatches`
+with body `{"ref":"main","inputs":{"session":"korea"|"us"}}` works as an
+alternative if the Mac is not always on.
 
 ### Backup GitHub schedules
 
